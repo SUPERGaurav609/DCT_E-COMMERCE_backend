@@ -907,6 +907,13 @@ const razorpayCheckoutPage = asyncHandler(async (req, res) => {
       callback_url: "${callbackUrl}",
       redirect: true,
       prefill: { name: "${custName}", email: "${custEmail}", contact: "${custPhone}" },
+      modal: {
+        ondismiss: function() {
+          if (window.OrvexaPay && window.OrvexaPay.onPaymentFailed) {
+            window.OrvexaPay.onPaymentFailed();
+          }
+        }
+      },
       theme: { color: "#9A5B13" }
     };
     var rzp = new Razorpay(options);
@@ -978,8 +985,15 @@ const razorpayCallback = asyncHandler(async (req, res) => {
     <div style="font-size:46px;margin-bottom:10px;">&#9989;</div>
     <h2 style="margin:0 0 8px;color:#15803D;">Payment Successful!</h2>
     <p style="margin:0 0 10px;color:#5A5550;font-size:14px;">Payment ID: <strong>${razorpayPaymentId}</strong></p>
-    <p style="margin:0;color:#141210;font-size:14px;">Please switch back to the <strong>ORVEXA App</strong> and tap <strong>Verify Payment</strong>.</p>
+    <p style="margin:0;color:#141210;font-size:14px;">Returning to <strong>ORVEXA App</strong>...</p>
   </div>
+  <script>
+    setTimeout(function() {
+      if (window.OrvexaPay && window.OrvexaPay.onPaymentSuccess) {
+        window.OrvexaPay.onPaymentSuccess();
+      }
+    }, 600);
+  </script>
 </body>
 </html>`);
 });
