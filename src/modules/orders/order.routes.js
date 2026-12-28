@@ -1,6 +1,7 @@
 const express = require('express');
 const Joi = require('joi');
 const OrvexaOrder = require('../../models/OrvexaOrder');
+const Order = require('../../../models/Order');
 // Ensure OrvexaCustomer schema is registered for .populate('customer')
 require('../../models/OrvexaCustomer');
 const OrvexaProduct = require('../../models/OrvexaProduct');
@@ -151,6 +152,11 @@ router.patch(
       note: req.body.note || `Status changed to ${req.body.orderStatus}`,
     });
     await order.save();
+
+    await Order.findByIdAndUpdate(order._id, {
+      orderStatus: req.body.orderStatus === 'confirmed' ? 'placed' : req.body.orderStatus,
+      ...(req.body.paymentStatus ? { paymentStatus: req.body.paymentStatus } : {}),
+    }).catch(() => {});
 
     return sendSuccess(res, { message: 'Order status updated', data: { order } });
   })

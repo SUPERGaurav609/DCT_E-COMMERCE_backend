@@ -3,6 +3,8 @@ const {
   buyOrder,
   verifyRazorpayPayment,
   markPaymentFailed,
+  razorpayCheckoutPage,
+  razorpayCallback,
   getMyOrders,
   getMyOrderById,
   cancelMyOrder,
@@ -19,6 +21,10 @@ router.use(requireDatabase);
 router.get('/admin/all', protectAdmin, getAllOrdersAdmin);
 router.patch('/admin/:id/status', protectAdmin, updateOrderStatusAdmin);
 router.put('/admin/:id/status', protectAdmin, updateOrderStatusAdmin);
+
+// Public Razorpay checkout & callback routes (must be declared before /:id)
+router.get('/razorpay-checkout', razorpayCheckoutPage);
+router.post('/razorpay-callback', razorpayCallback);
 
 // User buy, Razorpay verify, and order routes
 router.post('/', protectUser, buyOrder);

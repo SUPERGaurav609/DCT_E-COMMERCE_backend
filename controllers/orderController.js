@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
+const OrvexaOrder = require('../src/models/OrvexaOrder');
+const OrvexaPayment = require('../src/models/OrvexaPayment');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const OrvexaProduct = require('../src/models/OrvexaProduct');
@@ -176,6 +178,83 @@ async function reserveStock(orderItems) {
       }
     }
     throw err;
+  }
+}
+
+async function syncOrderToAdminPanel(order, user, note = '') {
+  try {
+    const orderNumber = `ORD-${String(order._id).slice(-6).toUpperCase()}`;
+    const mappedStatus =
+      order.orderStatus === 'placed' ? 'confirmed' : (order.orderStatus || 'pending');
+    const addr = order.shippingAddress || {};
+
+    await OrvexaOrder.findOneAndUpdate(
+      { _id: order._id },
+      {
+        $set: {
+          orderNumber,
+          customerName: user?.name || addr.fullName || 'ORVEXA Customer',
+          customerEmail: user?.email || '',
+          customerPhone: user?.mobile || addr.mobile || '',
+          items: (order.items || []).map((i) => ({
+            product: i.product,
+            name: i.name,
+            image: i.image || '',
+            price: i.unitPrice ?? i.price ?? 0,
+            quantity: i.quantity ?? 1,
+            total: i.itemTotal ?? ((i.unitPrice ?? i.price ?? 0) * (i.quantity ?? 1)),
+          })),
+          deliveryAddress: {
+            fullName: addr.fullName || user?.name || '',
+            phone: addr.mobile || user?.mobile || '',
+            addressLine1: addr.addressLine1 || '',
+            addressLine2: addr.addressLine2 || '',
+            city: addr.city || '',
+            state: addr.state || '',
+            pincode: addr.pincode || '',
+            country: addr.country || 'India',
+          },
+          subtotal: order.subtotal ?? order.totalAmount ?? 0,
+          discount: order.totalDiscount ?? 0,
+          totalAmount: order.totalAmount ?? 0,
+          paymentMethod: order.paymentMethod || 'cod',
+          paymentStatus: order.paymentStatus || 'pending',
+          orderStatus: mappedStatus,
+          stockDeducted: mappedStatus !== 'pending' && mappedStatus !== 'cancelled',
+        },
+        $push: {
+          timeline: {
+            status: mappedStatus,
+            note: note || `Order ${mappedStatus}`,
+          },
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    const txnId =
+      order.razorpayPaymentId ||
+      order.razorpayOrderId ||
+      `COD-${String(order._id).slice(-6).toUpperCase()}`;
+
+    await OrvexaPayment.findOneAndUpdate(
+      { order: order._id },
+      {
+        $set: {
+          order: order._id,
+          transactionId: txnId,
+          gateway: order.paymentMethod === 'online' ? 'razorpay' : 'cod',
+          paymentMethod: order.paymentMethod || 'cod',
+          amount: order.totalAmount ?? 0,
+          currency: 'INR',
+          status: order.paymentStatus || 'pending',
+          paidAt: order.paidAt || null,
+        },
+      },
+      { upsert: true, new: true }
+    );
+  } catch (err) {
+    console.error('syncOrderToAdminPanel warning:', err.message);
   }
 }
 
@@ -369,6 +448,8 @@ const buyOrder = asyncHandler(async (req, res) => {
       razorpayOrderId: rzpOrder.id,
     });
 
+    await syncOrderToAdminPanel(order, user, 'Awaiting Razorpay payment');
+
     return res.status(201).json({
       status: 'ok',
       requiresPayment: true,
@@ -413,6 +494,8 @@ const buyOrder = asyncHandler(async (req, res) => {
     userCart.items = [];
     await userCart.save();
   }
+
+  await syncOrderToAdminPanel(order, user, 'COD order placed');
 
   await notifyUser({
     userId: user._id,
@@ -534,6 +617,8 @@ const verifyRazorpayPayment = asyncHandler(async (req, res) => {
     await Coupon.updateOne({ _id: order.coupon }, { $inc: { usedCount: 1 } });
   }
 
+  await syncOrderToAdminPanel(order, req.user, `Razorpay payment verified (${razorpayPaymentId})`);
+
   await notifyUser({
     userId: req.user._id,
     title: 'Payment Verified & Order Placed!',
@@ -598,6 +683,8 @@ const markPaymentFailed = asyncHandler(async (req, res) => {
   order.paymentStatus = 'failed';
   order.orderStatus = 'cancelled';
   await order.save();
+  await syncOrderToAdminPanel(order, req.user, 'Cancelled by customer');
+  await syncOrderToAdminPanel(order, req.user, 'Online payment failed or cancelled');
 
   await notifyUser({
     userId: req.user._id,
@@ -678,6 +765,7 @@ const cancelMyOrder = asyncHandler(async (req, res) => {
 
   order.orderStatus = 'cancelled';
   await order.save();
+  await syncOrderToAdminPanel(order, req.user, 'Cancelled by customer');
 
   await notifyUser({
     userId: req.user._id,
@@ -765,10 +853,143 @@ const updateOrderStatusAdmin = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * GET /api/orders/razorpay-checkout?orderId=...
+ * Serves official Razorpay Checkout HTML page for mobile browser / WebView payment.
+ */
+const razorpayCheckoutPage = asyncHandler(async (req, res) => {
+  const orderId = normalizeText(req.query.orderId);
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).send('Invalid orderId');
+  }
+  const order = await Order.findById(orderId).populate('user', 'name email mobile').lean();
+  if (!order || !order.razorpayOrderId) {
+    return res.status(404).send('Razorpay order not found');
+  }
+  if (order.paymentStatus === 'paid') {
+    return res.send('<html><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>Payment Already Completed</h2><p>You can return to the ORVEXA app.</p></body></html>');
+  }
+
+  const keyId = process.env.RAZORPAY_KEY_ID || '';
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.get('host');
+  const callbackUrl = `${proto}://${host}/api/orders/razorpay-callback`;
+  const amountPaise = Math.round((order.totalAmount || 0) * 100);
+  const custName = (order.user?.name || order.shippingAddress?.fullName || 'ORVEXA Customer').replace(/"/g, '');
+  const custEmail = (order.user?.email || 'customer@orvexa.com').replace(/"/g, '');
+  const custPhone = (order.user?.mobile || order.shippingAddress?.mobile || '').replace(/"/g, '');
+
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self' https://*.razorpay.com; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://*.razorpay.com; frame-src https://*.razorpay.com; style-src 'self' 'unsafe-inline';"
+  );
+  return res.send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ORVEXA Secure Payment</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body style="margin:0;font-family:sans-serif;background:#FAF6F2;display:flex;align-items:center;justify-content:center;min-height:100vh;">
+  <div style="background:#fff;padding:28px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,0.08);text-align:center;max-width:360px;width:90%;">
+    <h2 style="margin:0 0 8px;color:#141210;">ORVEXA Checkout</h2>
+    <p style="margin:0 0 18px;color:#5A5550;font-size:14px;">Payable Amount: <strong>&#8377;${order.totalAmount}</strong></p>
+    <button id="payBtn" style="background:#9A5B13;color:#fff;border:none;padding:14px 24px;border-radius:999px;font-size:15px;font-weight:700;cursor:pointer;width:100%;">Pay Now with Razorpay</button>
+  </div>
+  <script>
+    var options = {
+      key: "${keyId}",
+      amount: "${amountPaise}",
+      currency: "INR",
+      name: "ORVEXA",
+      description: "Order #${String(order._id).slice(-6).toUpperCase()}",
+      order_id: "${order.razorpayOrderId}",
+      callback_url: "${callbackUrl}",
+      redirect: true,
+      prefill: { name: "${custName}", email: "${custEmail}", contact: "${custPhone}" },
+      theme: { color: "#9A5B13" }
+    };
+    var rzp = new Razorpay(options);
+    document.getElementById('payBtn').onclick = function(e) { rzp.open(); e.preventDefault(); };
+    window.onload = function() { rzp.open(); };
+  </script>
+</body>
+</html>`);
+});
+
+/**
+ * POST /api/orders/razorpay-callback
+ * Verifies Razorpay redirect callback signature and finalizes the order.
+ */
+const razorpayCallback = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const razorpayOrderId = normalizeText(body.razorpay_order_id);
+  const razorpayPaymentId = normalizeText(body.razorpay_payment_id);
+  const razorpaySignature = normalizeText(body.razorpay_signature);
+
+  if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    return res.status(400).send('<h2>Payment failed or incomplete. Please return to the ORVEXA app.</h2>');
+  }
+
+  const order = await Order.findOne({ razorpayOrderId }).populate('user', 'name email mobile');
+  if (!order) {
+    return res.status(404).send('<h2>Order not found.</h2>');
+  }
+
+  const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
+  const expectedSignature = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+
+  const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+  const receivedBuf = Buffer.from(razorpaySignature, 'utf8');
+  const valid =
+    expectedBuf.length === receivedBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, receivedBuf);
+
+  if (!valid) {
+    order.paymentStatus = 'failed';
+    await order.save();
+    await syncOrderToAdminPanel(order, order.user, 'Razorpay callback signature mismatch');
+    return res.status(400).send('<h2>Payment verification failed. Please return to ORVEXA app.</h2>');
+  }
+
+  if (order.paymentStatus !== 'paid') {
+    await reserveStock(order.items);
+    order.paymentStatus = 'paid';
+    order.orderStatus = 'placed';
+    order.razorpayPaymentId = razorpayPaymentId;
+    order.razorpaySignature = razorpaySignature;
+    order.paidAt = new Date();
+    await order.save();
+
+    if (order.boughtFrom === 'cart') {
+      await Cart.findOneAndUpdate({ user: order.user?._id || order.user }, { items: [] });
+    }
+    await syncOrderToAdminPanel(order, order.user, `Razorpay payment verified (${razorpayPaymentId})`);
+  }
+
+  return res.send(`<!DOCTYPE html>
+<html>
+<head><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Payment Successful</title></head>
+<body style="margin:0;font-family:sans-serif;background:#FAF6F2;display:flex;align-items:center;justify-content:center;min-height:100vh;">
+  <div style="background:#fff;padding:28px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,0.08);text-align:center;max-width:360px;width:90%;">
+    <div style="font-size:46px;margin-bottom:10px;">&#9989;</div>
+    <h2 style="margin:0 0 8px;color:#15803D;">Payment Successful!</h2>
+    <p style="margin:0 0 10px;color:#5A5550;font-size:14px;">Payment ID: <strong>${razorpayPaymentId}</strong></p>
+    <p style="margin:0;color:#141210;font-size:14px;">Please switch back to the <strong>ORVEXA App</strong> and tap <strong>Verify Payment</strong>.</p>
+  </div>
+</body>
+</html>`);
+});
+
 module.exports = {
   buyOrder,
   verifyRazorpayPayment,
   markPaymentFailed,
+  razorpayCheckoutPage,
+  razorpayCallback,
   getMyOrders,
   getMyOrderById,
   cancelMyOrder,
