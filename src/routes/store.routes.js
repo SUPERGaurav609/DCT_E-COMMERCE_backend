@@ -5,6 +5,9 @@ const OrvexaBanner = require('../models/OrvexaBanner');
 const OrvexaCategory = require('../models/OrvexaCategory');
 const OrvexaProduct = require('../models/OrvexaProduct');
 const OrvexaProductVariant = require('../models/OrvexaProductVariant');
+const OrvexaShippingSettings = require('../models/OrvexaShippingSettings');
+const OrvexaBusinessSettings = require('../models/OrvexaBusinessSettings');
+const Review = require('../../models/Review');
 const { sendSuccess, asyncHandler, AppError } = require('../utils/response');
 
 const router = express.Router();
@@ -303,7 +306,14 @@ router.get(
       .populate('subcategory', 'name slug')
       .lean();
     if (!product) throw new AppError('Product not found', 404);
-    const variants = await OrvexaProductVariant.find({ product: product._id }).lean();
+    const [variants, reviewStats] = await Promise.all([
+      OrvexaProductVariant.find({ product: product._id }).lean(),
+      Review.aggregate([
+        { $match: { product: product._id, status: 'active' } },
+        { $group: { _id: '$product', avg: { $avg: '$rating' }, count: { $sum: 1 } } },
+      ]),
+    ]);
+    const stats = reviewStats[0] || { avg: 0, count: 0 };
     const gallery = Array.isArray(product.images)
       ? product.images
           .map((img, i) => toMediaUrl('product', product._id, img, i))
@@ -316,8 +326,47 @@ router.get(
           ...product,
           images: gallery,
           discountPercent: computeDiscountPercent(product),
+          rating: stats.count > 0 ? Math.round(stats.avg * 10) / 10 : (product.rating || 0),
+          reviewCount: stats.count,
         },
         variants,
+      },
+    });
+  })
+);
+
+/**
+ * GET /api/v1/store/config
+ * Public shipping, store contact & policy configuration for mobile/web storefront.
+ */
+router.get(
+  '/config',
+  asyncHandler(async (req, res) => {
+    const [shipping, business, appSettings] = await Promise.all([
+      OrvexaShippingSettings.findOne({}).lean(),
+      OrvexaBusinessSettings.findOne({}).lean(),
+      OrvexaAppSettings.findOne({}).lean(),
+    ]);
+    return sendSuccess(res, {
+      message: 'Store configuration fetched',
+      data: {
+        shipping: shipping || {
+          defaultShippingCharge: 49,
+          freeShippingThreshold: 999,
+          estimatedDeliveryTime: '3-5 business days',
+          shippingMethod: 'standard',
+          shippingStatus: 'active',
+          deliveryZones: [],
+        },
+        store: {
+          businessName: business?.businessName || appSettings?.appName || 'ORVEXA',
+          businessType: business?.businessType || 'E-Commerce',
+          contactEmail: appSettings?.supportEmail || business?.contactEmail || 'support@orvexa.com',
+          contactPhone: appSettings?.supportPhone || business?.contactPhone || '+91 99999 99999',
+          address: business?.address || '',
+          policies: business?.policies || {},
+          orderRules: business?.orderRules || {},
+        },
       },
     });
   })

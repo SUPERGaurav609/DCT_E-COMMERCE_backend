@@ -24,6 +24,8 @@ const orderRoutes = require('./routes/orderRoutes');
 const couponRoutes = require('./routes/couponRoutes');
 const wishlistRoutes = require('./routes/wishlistRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
+const reviewRoutes = require('./routes/reviewRoutes');
+const supportRoutes = require('./routes/supportRoutes');
 
 dotenv.config();
 
@@ -98,6 +100,8 @@ app.use('/api/wishlist', wishlistRoutes);
 app.use('/api/wishlists', wishlistRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/notification', notificationRoutes);
+app.use('/api/reviews', reviewRoutes);
+app.use('/api/support', supportRoutes);
 
 app.use('/api/v1/admin', notFoundHandler);
 app.use('/api/v1/admin', errorHandler);

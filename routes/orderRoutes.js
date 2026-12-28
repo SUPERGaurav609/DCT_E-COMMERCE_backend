@@ -9,6 +9,7 @@ const {
   getMyOrderById,
   getMyOrderInvoice,
   cancelMyOrder,
+  requestReturnMyOrder,
   getAllOrdersAdmin,
   updateOrderStatusAdmin,
 } = require('../controllers/orderController');
@@ -38,5 +39,6 @@ router.get('/:id/invoice', protectUser, getMyOrderInvoice);
 router.get('/:id', protectUser, getMyOrderById);
 router.patch('/:id/cancel', protectUser, cancelMyOrder);
 router.put('/:id/cancel', protectUser, cancelMyOrder);
+router.post('/:id/return', protectUser, requestReturnMyOrder);
 
 module.exports = router;

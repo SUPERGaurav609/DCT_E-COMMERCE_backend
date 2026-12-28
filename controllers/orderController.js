@@ -4,6 +4,7 @@ const Order = require('../models/Order');
 const OrvexaOrder = require('../src/models/OrvexaOrder');
 const OrvexaPayment = require('../src/models/OrvexaPayment');
 const OrvexaBusinessSettings = require('../src/models/OrvexaBusinessSettings');
+const OrvexaShippingSettings = require('../src/models/OrvexaShippingSettings');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const OrvexaProduct = require('../src/models/OrvexaProduct');
@@ -409,6 +410,28 @@ const buyOrder = asyncHandler(async (req, res) => {
   }
 
   const totalDiscount = productDiscount + couponDiscount;
+
+  // Compute dynamic shipping charge from OrvexaShippingSettings
+  let shippingCharge = 0;
+  const shipCfg = await OrvexaShippingSettings.findOne({}).lean().catch(() => null);
+  if (shipCfg && shipCfg.shippingStatus !== 'inactive' && shipCfg.shippingMethod !== 'free') {
+    const threshold = Number(shipCfg.freeShippingThreshold) || 0;
+    if (threshold <= 0 || totalAmount < threshold) {
+      let zoneCharge = null;
+      const addrState = (shippingAddress?.state || '').trim().toLowerCase();
+      if (addrState && Array.isArray(shipCfg.deliveryZones)) {
+        const matchedZone = shipCfg.deliveryZones.find(
+          (z) =>
+            z.status !== 'inactive' &&
+            Array.isArray(z.states) &&
+            z.states.some((s) => String(s).trim().toLowerCase() === addrState)
+        );
+        if (matchedZone) zoneCharge = Number(matchedZone.charge) || 0;
+      }
+      shippingCharge = zoneCharge !== null ? zoneCharge : Number(shipCfg.defaultShippingCharge) || 0;
+    }
+  }
+  totalAmount += shippingCharge;
 
   if (paymentMethod === 'online') {
     const amountInPaise = Math.round(totalAmount * 100);
@@ -833,6 +856,53 @@ const cancelMyOrder = asyncHandler(async (req, res) => {
 });
 
 /**
+ * POST /api/orders/:id/return
+ * Customer requests return/refund for a delivered order.
+ */
+const requestReturnMyOrder = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ status: 'error', message: 'Invalid order ID' });
+  }
+
+  const reason = normalizeText(req.body?.reason) || 'Customer requested return';
+  const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
+  if (!order) {
+    return res.status(404).json({ status: 'error', message: 'Order not found' });
+  }
+
+  if (order.orderStatus !== 'delivered') {
+    return res.status(400).json({
+      status: 'error',
+      message: 'Return request is only available after the order is delivered',
+    });
+  }
+
+  order.orderStatus = 'returned';
+  await order.save();
+
+  await OrvexaOrder.findOneAndUpdate(
+    { _id: order._id },
+    {
+      $set: { orderStatus: 'returned', returnReason: reason },
+      $push: { timeline: { status: 'returned', note: reason } },
+    }
+  ).catch(() => {});
+
+  await notifyAdminPanel({
+    title: `Return Requested: #${String(order._id).slice(-6).toUpperCase()}`,
+    body: `${req.user?.name || 'Customer'} requested return — ${reason}`,
+    type: 'order_return_admin',
+    data: { orderId: String(order._id), reason },
+  });
+
+  return res.json({
+    status: 'ok',
+    message: 'Return request submitted successfully',
+    order,
+  });
+});
+
+/**
  * GET /api/orders/admin/all
  * Lists all orders for Admin. Optional filter: ?orderStatus=pending|placed|confirmed|shipped|delivered|cancelled
  */
@@ -1153,6 +1223,7 @@ module.exports = {
   getMyOrderById,
   getMyOrderInvoice,
   cancelMyOrder,
+  requestReturnMyOrder,
   getAllOrdersAdmin,
   updateOrderStatusAdmin,
 };
