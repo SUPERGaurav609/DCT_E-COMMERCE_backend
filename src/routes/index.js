@@ -16,6 +16,7 @@ const shippingRoutes = require('../modules/shipping/shipping.routes');
 const reportRoutes = require('../modules/reports/report.routes');
 const settingsRoutes = require('../modules/settings/settings.routes');
 const notificationRoutes = require('../modules/notifications/notification.routes');
+const supportAdminRoutes = require('../modules/support/support.routes');
 
 const router = express.Router();
 
@@ -36,5 +37,6 @@ router.use('/shipping', shippingRoutes);
 router.use('/reports', reportRoutes);
 router.use('/settings', settingsRoutes);
 router.use('/notifications', notificationRoutes);
+router.use('/support', supportAdminRoutes);
 
 module.exports = router;
