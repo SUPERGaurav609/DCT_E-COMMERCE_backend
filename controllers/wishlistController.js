@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Wishlist = require('../models/Wishlist');
 const Product = require('../models/Product');
+const OrvexaProduct = require('../src/models/OrvexaProduct');
 const { asyncHandler, findByIdOrFail } = require('../utils/helpers');
 
 const PRODUCT_POPULATE_FIELDS =
@@ -12,16 +13,17 @@ async function validateWishlistProduct(productId, res) {
     return null;
   }
 
-  const product = await Product.findById(productId);
-  if (!product || !product.isActive) {
-    res.status(404).json({
-      status: 'error',
-      message: 'Product not found or currently unavailable',
-    });
-    return null;
-  }
+  const legacy = await Product.findById(productId);
+  if (legacy && legacy.isActive) return legacy;
 
-  return product;
+  const orvexa = await OrvexaProduct.findById(productId);
+  if (orvexa && orvexa.status === 'active') return orvexa;
+
+  res.status(404).json({
+    status: 'error',
+    message: 'Product not found or currently unavailable',
+  });
+  return null;
 }
 
 /**
@@ -120,14 +122,33 @@ const toggleWishlist = asyncHandler(async (req, res) => {
  */
 const getMyWishlist = asyncHandler(async (req, res) => {
   const entries = await Wishlist.find({ user: req.user._id })
-    .populate({
-      path: 'product',
-      select: PRODUCT_POPULATE_FIELDS,
-      populate: { path: 'category', select: 'name image status' },
-    })
-    .sort({ createdAt: -1 });
+    .sort({ createdAt: -1 })
+    .lean();
 
-  const validEntries = entries.filter((entry) => entry.product);
+  const productIds = entries.map((e) => e.product);
+  const [legacyProds, orvexaProds] = await Promise.all([
+    Product.find({ _id: { $in: productIds } })
+      .populate('category', 'name image status')
+      .lean(),
+    OrvexaProduct.find({ _id: { $in: productIds } })
+      .select({ images: { $slice: 1 }, fullDescription: 0, specifications: 0 })
+      .populate('category', 'name slug')
+      .populate('subcategory', 'name slug')
+      .lean(),
+  ]);
+
+  const prodMap = new Map();
+  for (const p of legacyProds) prodMap.set(String(p._id), p);
+  for (const p of orvexaProds) {
+    if (!prodMap.has(String(p._id))) prodMap.set(String(p._id), p);
+  }
+
+  const validEntries = entries
+    .map((entry) => ({
+      ...entry,
+      product: prodMap.get(String(entry.product)) || null,
+    }))
+    .filter((entry) => entry.product);
 
   return res.json({
     status: 'ok',

@@ -1,19 +1,44 @@
 const mongoose = require('mongoose');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
+const OrvexaProduct = require('../src/models/OrvexaProduct');
 const { asyncHandler } = require('../utils/helpers');
 const { summarizeLineItems } = require('../utils/pricing');
 const { notifyUser, notifyAdminPanel } = require('../services/notificationService');
 
 const PRODUCT_POPULATE_FIELDS = 'name price discountPrice stock images status isActive';
 
-async function loadPopulatedCart(userId) {
-  const cart = await Cart.findOne({ user: userId }).populate(
-    'items.product',
-    PRODUCT_POPULATE_FIELDS
-  );
+function normalizeOrvexaProduct(p) {
+  if (!p) return null;
+  return {
+    _id: p._id,
+    name: p.name,
+    price: p.regularPrice,
+    discountPrice: p.sellingPrice,
+    stock: p.stockQuantity,
+    images: Array.isArray(p.images) && p.images.length > 0 ? [p.images[0]] : [],
+    status: p.status,
+    isActive: p.status === 'active',
+    category: p.category || null,
+    subcategory: p.subcategory || null,
+  };
+}
 
-  if (!cart) {
+async function resolveAnyProduct(productId) {
+  const legacy = await Product.findById(productId).select(PRODUCT_POPULATE_FIELDS).lean();
+  if (legacy && legacy.isActive) return legacy;
+
+  const orvexa = await OrvexaProduct.findById(productId)
+    .select({ name: 1, regularPrice: 1, sellingPrice: 1, stockQuantity: 1, images: { $slice: 1 }, status: 1 })
+    .lean();
+  if (orvexa && orvexa.status === 'active') return normalizeOrvexaProduct(orvexa);
+  return null;
+}
+
+async function loadPopulatedCart(userId) {
+  const cart = await Cart.findOne({ user: userId }).lean();
+
+  if (!cart || !cart.items || cart.items.length === 0) {
     return {
       items: [],
       totalItems: 0,
@@ -23,15 +48,30 @@ async function loadPopulatedCart(userId) {
     };
   }
 
-  // Drop stale references if a product was deleted from the catalog.
-  const validEntries = cart.items.filter((entry) => entry.product);
-  if (validEntries.length !== cart.items.length) {
-    cart.items = validEntries.map((entry) => ({
-      product: entry.product._id,
-      quantity: entry.quantity,
-    }));
-    await cart.save();
+  const productIds = cart.items.map((i) => i.product);
+  const [legacyProds, orvexaProds] = await Promise.all([
+    Product.find({ _id: { $in: productIds } }).select(PRODUCT_POPULATE_FIELDS).lean(),
+    OrvexaProduct.find({ _id: { $in: productIds } })
+      .select({ name: 1, regularPrice: 1, sellingPrice: 1, stockQuantity: 1, images: { $slice: 1 }, status: 1, category: 1, subcategory: 1 })
+      .populate('category', 'name slug')
+      .populate('subcategory', 'name slug')
+      .lean(),
+  ]);
+
+  const prodMap = new Map();
+  for (const p of legacyProds) prodMap.set(String(p._id), p);
+  for (const p of orvexaProds) {
+    if (!prodMap.has(String(p._id))) {
+      prodMap.set(String(p._id), normalizeOrvexaProduct(p));
+    }
   }
+
+  const validEntries = cart.items
+    .map((entry) => ({
+      product: prodMap.get(String(entry.product)) || null,
+      quantity: entry.quantity,
+    }))
+    .filter((entry) => entry.product);
 
   const summary = summarizeLineItems(validEntries);
   return {
@@ -68,8 +108,8 @@ const addToCart = asyncHandler(async (req, res) => {
     });
   }
 
-  const product = await Product.findById(productId);
-  if (!product || !product.isActive) {
+  const product = await resolveAnyProduct(productId);
+  if (!product) {
     return res.status(404).json({
       status: 'error',
       message: 'Product not found or currently unavailable',
@@ -175,8 +215,8 @@ const updateCartItem = asyncHandler(async (req, res) => {
   if (quantity <= 0) {
     cart.items.splice(idx, 1);
   } else {
-    const product = await Product.findById(productId);
-    if (!product || !product.isActive) {
+    const product = await resolveAnyProduct(productId);
+    if (!product) {
       return res.status(404).json({
         status: 'error',
         message: 'Product not found or currently unavailable',
