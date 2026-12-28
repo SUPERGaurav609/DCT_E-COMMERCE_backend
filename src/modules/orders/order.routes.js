@@ -177,9 +177,25 @@ router.patch(
       { new: true }
     ).catch(() => null);
 
-    if (updatedAppOrder?.user) {
-      notifyUser({
-        userId: updatedAppOrder.user,
+    let targetUserId = updatedAppOrder?.user;
+    if (!targetUserId && order.customer) {
+      const OrvexaCustomer = require('../../models/OrvexaCustomer');
+      const User = require('../../../models/User');
+      const cust = await OrvexaCustomer.findById(order.customer).select('email phone').lean().catch(() => null);
+      if (cust) {
+        const u = await User.findOne({
+          $or: [
+            ...(cust.email ? [{ email: cust.email }] : []),
+            ...(cust.phone ? [{ mobile: cust.phone }] : []),
+          ],
+        }).select('_id').lean().catch(() => null);
+        if (u) targetUserId = u._id;
+      }
+    }
+
+    if (targetUserId) {
+      await notifyUser({
+        userId: targetUserId,
         title: `Order #${order.orderNumber} ${req.body.orderStatus.toUpperCase()}`,
         body: `Your order #${order.orderNumber} is now ${req.body.orderStatus}.`,
         type: 'order_status',

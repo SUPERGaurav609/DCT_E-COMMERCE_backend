@@ -50,6 +50,13 @@ async function sendPushToTokens(tokens, title, body, data = {}, type = '', Token
         tokens: batch,
         notification: { title, body },
         data: stringData,
+        android: {
+          priority: 'high',
+          notification: {
+            channelId: 'orvexa_notifications',
+            sound: 'default',
+          },
+        },
       });
 
       successCount += response.successCount;
