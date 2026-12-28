@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const OrvexaAppSettings = require('../models/OrvexaAppSettings');
 const OrvexaBanner = require('../models/OrvexaBanner');
 const OrvexaCategory = require('../models/OrvexaCategory');
@@ -112,27 +113,77 @@ router.get(
 
 /**
  * GET /api/v1/store/products
+ * Supports ?category=<id|name|slug>, ?subcategory=<id>, ?search=, ?minPrice=, ?maxPrice=, ?sort=
  */
 router.get(
   '/products',
   asyncHandler(async (req, res) => {
     const filter = { status: 'active' };
-    if (req.query.category) filter.category = req.query.category;
-    if (req.query.subcategory) filter.subcategory = req.query.subcategory;
+    const andFilters = [];
+
+    if (req.query.category && String(req.query.category).toLowerCase() !== 'all') {
+      const catParam = String(req.query.category).trim();
+      if (mongoose.Types.ObjectId.isValid(catParam)) {
+        andFilters.push({ $or: [{ category: catParam }, { subcategory: catParam }] });
+      } else {
+        const regex = new RegExp(`^${catParam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        const matchedCats = await OrvexaCategory.find({
+          $or: [{ name: regex }, { slug: regex }],
+        })
+          .select('_id')
+          .lean();
+        const catIds = matchedCats.map((c) => c._id);
+        if (catIds.length > 0) {
+          andFilters.push({
+            $or: [{ category: { $in: catIds } }, { subcategory: { $in: catIds } }],
+          });
+        } else {
+          return sendSuccess(res, {
+            message: 'Store products fetched',
+            data: { products: [] },
+          });
+        }
+      }
+    }
+
+    if (req.query.subcategory) {
+      filter.subcategory = req.query.subcategory;
+    }
+
+    if (req.query.minPrice || req.query.maxPrice) {
+      filter.sellingPrice = {};
+      if (req.query.minPrice) filter.sellingPrice.$gte = Number(req.query.minPrice) || 0;
+      if (req.query.maxPrice) filter.sellingPrice.$lte = Number(req.query.maxPrice);
+    }
+
     if (req.query.search) {
       const regex = new RegExp(String(req.query.search).trim(), 'i');
-      filter.$or = [{ name: regex }, { shortDescription: regex }, { sku: regex }];
+      andFilters.push({ $or: [{ name: regex }, { shortDescription: regex }, { sku: regex }] });
     }
+
+    if (andFilters.length > 0) {
+      filter.$and = andFilters;
+    }
+
+    let sortObj = { createdAt: -1 };
+    if (req.query.sort === 'price_asc') sortObj = { sellingPrice: 1 };
+    else if (req.query.sort === 'price_desc') sortObj = { sellingPrice: -1 };
+    else if (req.query.sort === 'popular') sortObj = { soldCount: -1, createdAt: -1 };
 
     const rawProducts = await OrvexaProduct.find(filter)
       .populate('category', 'name slug')
       .populate('subcategory', 'name slug')
-      .sort({ createdAt: -1 })
+      .sort(sortObj)
       .lean();
+
+    let products = rawProducts.map(formatProductSummary);
+    if (req.query.sort === 'discount') {
+      products = products.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
+    }
 
     return sendSuccess(res, {
       message: 'Store products fetched',
-      data: { products: rawProducts.map(formatProductSummary) },
+      data: { products },
     });
   })
 );
