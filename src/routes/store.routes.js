@@ -9,6 +9,24 @@ const { sendSuccess, asyncHandler, AppError } = require('../utils/response');
 
 const router = express.Router();
 
+const storeCache = new Map();
+const STORE_CACHE_TTL_MS = 30000;
+
+function getStoreCache(key) {
+  const entry = storeCache.get(key);
+  if (entry && Date.now() - entry.ts < STORE_CACHE_TTL_MS) {
+    return entry.data;
+  }
+  return null;
+}
+
+function setStoreCache(key, data) {
+  if (storeCache.size > 50) {
+    storeCache.delete(storeCache.keys().next().value);
+  }
+  storeCache.set(key, { ts: Date.now(), data });
+}
+
 function computeDiscountPercent(p) {
   if (p.discount && p.discount > 0) return Math.round(p.discount);
   const reg = Number(p.regularPrice) || 0;
@@ -35,6 +53,11 @@ function formatProductSummary(p) {
 router.get(
   '/home',
   asyncHandler(async (req, res) => {
+    const cached = getStoreCache('home');
+    if (cached) {
+      return sendSuccess(res, { message: 'Storefront home data fetched', data: cached });
+    }
+
     const [appSettings, banners, categories, rawProducts] = await Promise.all([
       OrvexaAppSettings.findOne({})
         .select('appName appTagline homeWelcomeTitle searchPlaceholder featuredCategories featuredProducts')
@@ -72,25 +95,28 @@ router.get(
 
     const newArrivals = products.slice(0, 8).map((p) => String(p._id));
 
+    const homeData = {
+      appSettings: appSettings || {
+        appName: 'ORVEXA Shop',
+        appTagline: 'Everything you need, delivered fast.',
+        homeWelcomeTitle: 'Big Savings',
+        searchPlaceholder: 'Search products...',
+      },
+      banners,
+      categories,
+      sections: {
+        best_deals: bestDeals,
+        trending,
+        best_sellers: bestSellers,
+        new_arrivals: newArrivals,
+      },
+      products,
+    };
+    setStoreCache('home', homeData);
+
     return sendSuccess(res, {
       message: 'Storefront home data fetched',
-      data: {
-        appSettings: appSettings || {
-          appName: 'ORVEXA Shop',
-          appTagline: 'Everything you need, delivered fast.',
-          homeWelcomeTitle: 'Big Savings',
-          searchPlaceholder: 'Search products...',
-        },
-        banners,
-        categories,
-        sections: {
-          best_deals: bestDeals,
-          trending,
-          best_sellers: bestSellers,
-          new_arrivals: newArrivals,
-        },
-        products,
-      },
+      data: homeData,
     });
   })
 );
@@ -101,9 +127,14 @@ router.get(
 router.get(
   '/categories',
   asyncHandler(async (req, res) => {
+    const cached = getStoreCache('categories');
+    if (cached) {
+      return sendSuccess(res, { message: 'Store categories fetched', data: { categories: cached } });
+    }
     const categories = await OrvexaCategory.find({})
       .sort({ index: 1, createdAt: 1 })
       .lean();
+    setStoreCache('categories', categories);
     return sendSuccess(res, {
       message: 'Store categories fetched',
       data: { categories },

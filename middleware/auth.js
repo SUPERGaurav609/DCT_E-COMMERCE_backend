@@ -29,6 +29,9 @@ function requireDatabase(req, res, next) {
   return next();
 }
 
+const authAccountCache = new Map();
+const AUTH_CACHE_TTL_MS = 60000;
+
 /**
  * Creates a Bearer JWT authentication middleware bound to a specific model & role.
  */
@@ -53,12 +56,22 @@ function createAuthMiddleware(Model, expectedRole) {
         });
       }
 
-      const account = await Model.findById(decoded.id);
+      const cacheKey = `${expectedRole}:${decoded.id}`;
+      const cached = authAccountCache.get(cacheKey);
+      let account =
+        cached && Date.now() - cached.ts < AUTH_CACHE_TTL_MS
+          ? cached.account
+          : null;
+
       if (!account) {
-        return res.status(401).json({
-          status: 'error',
-          message: 'Account not found or token invalid',
-        });
+        account = await Model.findById(decoded.id).select('-password -otp').lean();
+        if (!account) {
+          return res.status(401).json({
+            status: 'error',
+            message: 'Account not found or token invalid',
+          });
+        }
+        authAccountCache.set(cacheKey, { ts: Date.now(), account });
       }
 
       req[expectedRole] = account;
