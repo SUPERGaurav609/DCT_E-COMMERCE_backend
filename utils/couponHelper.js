@@ -1,8 +1,10 @@
 const Coupon = require('../models/Coupon');
+const OrvexaCoupon = require('../src/models/OrvexaCoupon');
 const { normalizeText } = require('./helpers');
 
 /**
  * Validates a coupon code against order lines and returns discount details.
+ * Checks OrvexaCoupon (Admin Panel) first, then falls back to legacy Coupon.
  * @param {string} rawCode
  * @param {Array<{ product: Object, quantity: number, itemTotal: number }>} orderLines
  */
@@ -14,26 +16,44 @@ async function evaluateCoupon(rawCode, orderLines) {
     throw err;
   }
 
-  const coupon = await Coupon.findOne({ code });
+  let isOrvexa = true;
+  let coupon = await OrvexaCoupon.findOne({ code });
+  if (!coupon) {
+    isOrvexa = false;
+    coupon = await Coupon.findOne({ code });
+  }
   if (!coupon) {
     const err = new Error('Invalid coupon code');
     err.status = 404;
     throw err;
   }
 
-  if (!coupon.isActive || coupon.status !== 'active') {
+  const isActive = isOrvexa ? coupon.status === 'active' : coupon.isActive && coupon.status === 'active';
+  if (!isActive) {
     const err = new Error('This coupon is currently inactive');
     err.status = 400;
     throw err;
   }
 
-  if (coupon.expiresAt && coupon.expiresAt <= new Date()) {
+  const now = new Date();
+  if (coupon.startsAt && coupon.startsAt > now) {
+    const err = new Error('This coupon is not active yet');
+    err.status = 400;
+    throw err;
+  }
+
+  if (coupon.expiresAt && coupon.expiresAt <= now) {
+    if (isOrvexa) {
+      await OrvexaCoupon.updateOne({ _id: coupon._id }, { $set: { status: 'inactive' } });
+    } else {
+      await Coupon.updateOne({ _id: coupon._id }, { $set: { isActive: false, status: 'inactive' } });
+    }
     const err = new Error('This coupon has expired');
     err.status = 400;
     throw err;
   }
 
-  if (coupon.usageLimit !== undefined && coupon.usedCount >= coupon.usageLimit) {
+  if (coupon.usageLimit !== null && coupon.usageLimit !== undefined && coupon.usedCount >= coupon.usageLimit) {
     const err = new Error('Coupon usage limit has been reached');
     err.status = 400;
     throw err;
@@ -57,7 +77,7 @@ async function evaluateCoupon(rawCode, orderLines) {
     });
 
     if (eligibleLines.length === 0) {
-      const err = new Error('This coupon is not applicable to the selected product(s)');
+      const err = new Error('This coupon is only valid for specific product(s)');
       err.status = 400;
       throw err;
     }
@@ -73,11 +93,12 @@ async function evaluateCoupon(rawCode, orderLines) {
     throw err;
   }
 
+  const maxCap = coupon.maxDiscountAmount ?? coupon.maxDiscount;
   let rawDiscount = 0;
   if (coupon.discountType === 'percentage') {
     rawDiscount = (eligibleAmount * coupon.discountValue) / 100;
-    if (coupon.maxDiscountAmount !== undefined) {
-      rawDiscount = Math.min(rawDiscount, coupon.maxDiscountAmount);
+    if (maxCap !== null && maxCap !== undefined) {
+      rawDiscount = Math.min(rawDiscount, maxCap);
     }
   } else {
     rawDiscount = coupon.discountValue;
@@ -91,6 +112,7 @@ async function evaluateCoupon(rawCode, orderLines) {
 
   return {
     coupon,
+    isOrvexa,
     couponCode: coupon.code,
     couponDiscount,
     originalAmount: orderTotal,

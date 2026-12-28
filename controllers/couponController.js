@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const Coupon = require('../models/Coupon');
+const OrvexaCoupon = require('../src/models/OrvexaCoupon');
 const Product = require('../models/Product');
+const OrvexaProduct = require('../src/models/OrvexaProduct');
 const Cart = require('../models/Cart');
 const {
   asyncHandler,
@@ -195,30 +197,62 @@ const createCoupon = asyncHandler(async (req, res) => {
 
 /**
  * GET /api/coupons
- * Lists coupons. Optional filter: ?status=active|inactive or ?productId=<id>
+ * Lists coupons from OrvexaCoupon (Admin Panel). Optional filter: ?status=active|inactive or ?productId=<id>
  */
 const getCoupons = asyncHandler(async (req, res) => {
   const query = req.query || {};
-  const filter = {};
+  const now = new Date();
 
+  // Auto-expire coupons past expiresAt
+  await OrvexaCoupon.updateMany(
+    { expiresAt: { $ne: null, $lte: now }, status: 'active' },
+    { $set: { status: 'inactive' } }
+  );
+
+  const andClauses = [];
   const parsedStatus = parseStatusInput(query, true);
   if (parsedStatus.provided) {
-    filter.isActive = parsedStatus.isActive;
+    andClauses.push({ status: parsedStatus.isActive ? 'active' : 'inactive' });
+    if (parsedStatus.isActive) {
+      andClauses.push({
+        $or: [{ startsAt: null }, { startsAt: { $exists: false } }, { startsAt: { $lte: now } }],
+      });
+      andClauses.push({
+        $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+      });
+    }
   }
 
   if (query.productId) {
     if (!mongoose.Types.ObjectId.isValid(query.productId)) {
       return res.status(400).json({ status: 'error', message: 'Invalid productId filter' });
     }
-    filter.$or = [
-      { applicableProducts: { $size: 0 } },
-      { applicableProducts: query.productId },
-    ];
+    andClauses.push({
+      $or: [
+        { applicableProducts: { $size: 0 } },
+        { applicableProducts: { $exists: false } },
+        { applicableProducts: query.productId },
+      ],
+    });
   }
 
-  const coupons = await Coupon.find(filter)
-    .populate('applicableProducts', 'name price discountPrice images')
-    .sort({ createdAt: -1 });
+  const filter = andClauses.length > 0 ? { $and: andClauses } : {};
+  const rawCoupons = await OrvexaCoupon.find(filter)
+    .populate('applicableProducts', 'name regularPrice sellingPrice')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const coupons = rawCoupons.map((c) => ({
+    ...c,
+    isActive: c.status === 'active',
+    maxDiscountAmount: c.maxDiscount ?? null,
+    applicableProducts: Array.isArray(c.applicableProducts)
+      ? c.applicableProducts.map((p) => ({
+          ...p,
+          images: [`/api/v1/store/media/product/${p._id}/0`],
+        }))
+      : [],
+  }));
 
   return res.json({
     status: 'ok',
@@ -434,31 +468,69 @@ const applyCoupon = asyncHandler(async (req, res) => {
         message: 'quantity must be a whole number of at least 1',
       });
     }
-    const product = await Product.findById(body.productId);
-    if (!product || !product.isActive) {
+    let product = await OrvexaProduct.findById(body.productId);
+    if (!product) {
+      product = await Product.findById(body.productId);
+    }
+    const prodActive = product && (product.status === 'active' || product.isActive === true);
+    if (!product || !prodActive) {
       return res.status(404).json({ status: 'error', message: 'Product not found or unavailable' });
     }
+    const unitPrice =
+      Number(product.sellingPrice) > 0
+        ? Number(product.sellingPrice)
+        : Number(product.regularPrice) > 0
+          ? Number(product.regularPrice)
+          : getEffectiveUnitPrice(product);
     orderLines = [
       {
         product,
         quantity,
-        itemTotal: getEffectiveUnitPrice(product) * quantity,
+        itemTotal: unitPrice * quantity,
       },
     ];
   } else {
-    const cart = await Cart.findOne({ user: req.user._id }).populate('items.product');
-    const validItems = (cart?.items || []).filter((item) => item.product);
-    if (validItems.length === 0) {
+    const cart = await Cart.findOne({ user: req.user._id }).lean();
+    const rawItems = cart?.items || [];
+    if (rawItems.length === 0) {
       return res.status(400).json({
         status: 'error',
         message: 'Cart is empty. Add products or pass productId to apply coupon',
       });
     }
-    orderLines = validItems.map((item) => ({
-      product: item.product,
-      quantity: item.quantity,
-      itemTotal: getEffectiveUnitPrice(item.product) * item.quantity,
-    }));
+    const prodIds = rawItems.map((i) => i.product).filter(Boolean);
+    const [orvexaProds, legacyProds] = await Promise.all([
+      OrvexaProduct.find({ _id: { $in: prodIds } }).lean(),
+      Product.find({ _id: { $in: prodIds } }).lean(),
+    ]);
+    const prodMap = new Map();
+    for (const p of legacyProds) prodMap.set(String(p._id), p);
+    for (const p of orvexaProds) prodMap.set(String(p._id), p);
+
+    orderLines = rawItems
+      .map((item) => {
+        const p = prodMap.get(String(item.product));
+        if (!p) return null;
+        const unitPrice =
+          Number(p.sellingPrice) > 0
+            ? Number(p.sellingPrice)
+            : Number(p.regularPrice) > 0
+              ? Number(p.regularPrice)
+              : getEffectiveUnitPrice(p);
+        return {
+          product: p,
+          quantity: item.quantity,
+          itemTotal: unitPrice * item.quantity,
+        };
+      })
+      .filter(Boolean);
+
+    if (orderLines.length === 0) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Cart is empty. Add products or pass productId to apply coupon',
+      });
+    }
   }
 
   const result = await evaluateCoupon(code, orderLines);
@@ -472,7 +544,7 @@ const applyCoupon = asyncHandler(async (req, res) => {
       code: result.couponCode,
       discountType: result.coupon.discountType,
       discountValue: result.coupon.discountValue,
-      maxDiscountAmount: result.coupon.maxDiscountAmount,
+      maxDiscountAmount: result.coupon.maxDiscountAmount ?? result.coupon.maxDiscount,
     },
     originalAmount: result.originalAmount,
     couponDiscount: result.couponDiscount,

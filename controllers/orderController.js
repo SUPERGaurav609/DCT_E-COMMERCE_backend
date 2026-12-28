@@ -9,6 +9,7 @@ const Product = require('../models/Product');
 const OrvexaProduct = require('../src/models/OrvexaProduct');
 const Address = require('../models/Address');
 const Coupon = require('../models/Coupon');
+const OrvexaCoupon = require('../src/models/OrvexaCoupon');
 const getRazorpayClient = require('../config/razorpay');
 const { asyncHandler, normalizeText, findByIdOrFail } = require('../utils/helpers');
 const { getEffectiveUnitPrice } = require('../utils/pricing');
@@ -488,7 +489,10 @@ const buyOrder = asyncHandler(async (req, res) => {
   }
 
   if (appliedCoupon) {
-    await Coupon.updateOne({ _id: appliedCoupon._id }, { $inc: { usedCount: 1 } });
+    await Promise.all([
+      Coupon.updateOne({ _id: appliedCoupon._id }, { $inc: { usedCount: 1 } }),
+      OrvexaCoupon.updateOne({ _id: appliedCoupon._id }, { $inc: { usedCount: 1 } }),
+    ]);
   }
 
   if (boughtFrom === 'cart' && userCart) {
@@ -615,7 +619,10 @@ const verifyRazorpayPayment = asyncHandler(async (req, res) => {
   }
 
   if (order.coupon) {
-    await Coupon.updateOne({ _id: order.coupon }, { $inc: { usedCount: 1 } });
+    await Promise.all([
+      Coupon.updateOne({ _id: order.coupon }, { $inc: { usedCount: 1 } }),
+      OrvexaCoupon.updateOne({ _id: order.coupon }, { $inc: { usedCount: 1 } }),
+    ]);
   }
 
   await syncOrderToAdminPanel(order, req.user, `Razorpay payment verified (${razorpayPaymentId})`);
