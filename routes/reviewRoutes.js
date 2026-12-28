@@ -4,6 +4,7 @@ const Review = require('../models/Review');
 const Order = require('../models/Order');
 const { protectUser, requireDatabase } = require('../middleware/auth');
 const { asyncHandler, normalizeText } = require('../utils/helpers');
+const { notifyAdminPanel } = require('../services/notificationService');
 
 const router = express.Router();
 router.use(requireDatabase);
@@ -76,6 +77,13 @@ router.post(
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     ).lean();
+
+    notifyAdminPanel({
+      title: `New ${Math.round(rating)}★ Product Review`,
+      body: `${req.user.name || 'Customer'}: ${comment || title || 'Rated a product'}`,
+      type: 'new_review',
+      data: { productId: String(productId), reviewId: String(review._id) },
+    }).catch(() => {});
 
     return res.status(201).json({
       status: 'ok',

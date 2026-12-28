@@ -5,6 +5,7 @@ const validate = require('../../middlewares/validate.middleware');
 const { protectAdmin } = require('../../middlewares/auth.middleware');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
 const { sendSuccess, asyncHandler, AppError } = require('../../utils/response');
+const { notifyUsers } = require('../../../services/notificationService');
 
 const router = express.Router();
 router.use(protectAdmin);
@@ -97,6 +98,21 @@ router.post(
     const coupon = await OrvexaCoupon.findById(created._id)
       .populate('applicableProducts', 'name regularPrice sellingPrice')
       .lean();
+
+    if (coupon && coupon.status === 'active') {
+      const discountText =
+        coupon.discountType === 'percentage'
+          ? `${coupon.discountValue}% OFF`
+          : `INR ${coupon.discountValue} OFF`;
+      notifyUsers({
+        sendToAll: true,
+        title: 'New Coupon Offer!',
+        body: `Use code ${coupon.code} to get ${discountText}.`,
+        type: 'coupon_added',
+        data: { couponId: String(coupon._id), code: coupon.code },
+        sentBy: req.admin._id,
+      }).catch(() => {});
+    }
 
     return sendSuccess(res, { statusCode: 201, message: 'Coupon created', data: { coupon } });
   })
