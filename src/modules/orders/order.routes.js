@@ -81,6 +81,7 @@ router.get(
 
     const [orders, total] = await Promise.all([
       OrvexaOrder.find(filter)
+        .select('-items.image')
         .populate('customer', 'name email phone')
         .sort(sort)
         .skip(skip)

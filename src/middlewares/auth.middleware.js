@@ -9,6 +9,9 @@ function signAdminToken(admin) {
   });
 }
 
+const adminCache = new Map();
+const ADMIN_CACHE_TTL_MS = 60000;
+
 const protectAdmin = asyncHandler(async (req, res, next) => {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -27,9 +30,16 @@ const protectAdmin = asyncHandler(async (req, res, next) => {
     throw new AppError('Access denied: Admin privileges required', 403);
   }
 
-  const admin = await Admin.findById(decoded.id);
+  const cacheKey = String(decoded.id);
+  const cached = adminCache.get(cacheKey);
+  let admin = cached && Date.now() - cached.ts < ADMIN_CACHE_TTL_MS ? cached.admin : null;
+
   if (!admin) {
-    throw new AppError('Admin account not found', 401);
+    admin = await Admin.findById(decoded.id).select('-password').lean();
+    if (!admin) {
+      throw new AppError('Admin account not found', 401);
+    }
+    adminCache.set(cacheKey, { ts: Date.now(), admin });
   }
 
   req.admin = admin;

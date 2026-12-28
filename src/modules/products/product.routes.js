@@ -28,6 +28,7 @@ router.get(
 
     const [products, total] = await Promise.all([
       OrvexaProduct.find(filter)
+        .select({ images: { $slice: 1 }, fullDescription: 0, specifications: 0 })
         .populate('category', 'name slug')
         .populate('subcategory', 'name slug')
         .sort(sort)
