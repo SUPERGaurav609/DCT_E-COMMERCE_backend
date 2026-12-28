@@ -37,13 +37,84 @@ function computeDiscountPercent(p) {
   return 0;
 }
 
+function toMediaUrl(type, id, img, idx = 0) {
+  if (!img || typeof img !== 'string') return '';
+  if (img.startsWith('data:image/svg')) return '';
+  if (img.startsWith('data:image')) {
+    return idx > 0
+      ? `/api/v1/store/media/${type}/${id}?idx=${idx}`
+      : `/api/v1/store/media/${type}/${id}`;
+  }
+  return img;
+}
+
 function formatProductSummary(p) {
+  const thumb = Array.isArray(p.images) && p.images.length > 0 ? p.images[0] : '';
+  const mediaUrl = toMediaUrl('product', p._id, thumb, 0);
   return {
     ...p,
-    images: Array.isArray(p.images) && p.images.length > 0 ? [p.images[0]] : [],
+    images: mediaUrl ? [mediaUrl] : [],
     discountPercent: computeDiscountPercent(p),
   };
 }
+
+function formatCategorySummary(c) {
+  return {
+    ...c,
+    image: toMediaUrl('category', c._id, c.image),
+  };
+}
+
+function formatBannerSummary(b) {
+  return {
+    ...b,
+    image: toMediaUrl('banner', b._id, b.image),
+  };
+}
+
+/**
+ * GET /api/v1/store/media/:type/:id
+ * Serves decoded binary image from MongoDB base64 with 24h HTTP caching.
+ */
+router.get(
+  '/media/:type/:id',
+  asyncHandler(async (req, res) => {
+    const { type, id } = req.params;
+    const idx = Math.max(0, Number(req.query.idx) || 0);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).send('Invalid media id');
+    }
+
+    let dataUri = '';
+    if (type === 'product') {
+      const p = await OrvexaProduct.findById(id).select('images').lean();
+      dataUri = Array.isArray(p?.images) ? (p.images[idx] || p.images[0] || '') : '';
+    } else if (type === 'category') {
+      const c = await OrvexaCategory.findById(id).select('image').lean();
+      dataUri = c?.image || '';
+    } else if (type === 'banner') {
+      const b = await OrvexaBanner.findById(id).select('image').lean();
+      dataUri = b?.image || '';
+    } else {
+      return res.status(404).send('Unknown media type');
+    }
+
+    if (!dataUri || !dataUri.startsWith('data:image')) {
+      return res.status(404).send('Image not found');
+    }
+
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(dataUri);
+    if (!match) {
+      return res.status(404).send('Invalid image data');
+    }
+
+    const mime = match[1];
+    const buf = Buffer.from(match[2], 'base64');
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  })
+);
 
 /**
  * GET /api/v1/store/home
@@ -77,6 +148,8 @@ router.get(
     ]);
 
     const products = rawProducts.map(formatProductSummary);
+    const cleanCategories = categories.map(formatCategorySummary);
+    const cleanBanners = banners.map(formatBannerSummary);
 
     const bestDeals = [...products]
       .sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0))
@@ -102,8 +175,8 @@ router.get(
         homeWelcomeTitle: 'Big Savings',
         searchPlaceholder: 'Search products...',
       },
-      banners,
-      categories,
+      banners: cleanBanners,
+      categories: cleanCategories,
       sections: {
         best_deals: bestDeals,
         trending,
@@ -131,9 +204,9 @@ router.get(
     if (cached) {
       return sendSuccess(res, { message: 'Store categories fetched', data: { categories: cached } });
     }
-    const categories = await OrvexaCategory.find({})
+    const categories = (await OrvexaCategory.find({})
       .sort({ index: 1, createdAt: 1 })
-      .lean();
+      .lean()).map(formatCategorySummary);
     setStoreCache('categories', categories);
     return sendSuccess(res, {
       message: 'Store categories fetched',
@@ -231,10 +304,19 @@ router.get(
       .lean();
     if (!product) throw new AppError('Product not found', 404);
     const variants = await OrvexaProductVariant.find({ product: product._id }).lean();
+    const gallery = Array.isArray(product.images)
+      ? product.images
+          .map((img, i) => toMediaUrl('product', product._id, img, i))
+          .filter(Boolean)
+      : [];
     return sendSuccess(res, {
       message: 'Store product details fetched',
       data: {
-        product: { ...product, discountPercent: computeDiscountPercent(product) },
+        product: {
+          ...product,
+          images: gallery,
+          discountPercent: computeDiscountPercent(product),
+        },
         variants,
       },
     });
