@@ -717,8 +717,18 @@ const getMyOrders = asyncHandler(async (req, res) => {
 
   const merged = orders.map((o) => {
     const a = adminMap.get(String(o._id));
+    const slimItems = Array.isArray(o.items)
+      ? o.items.map((it) => ({
+          ...it,
+          image:
+            typeof it.image === 'string' && it.image.startsWith('data:image') && it.product
+              ? `/api/v1/store/media/product/${it.product}`
+              : (it.image || ''),
+        }))
+      : [];
     return {
       ...o,
+      items: slimItems,
       orderNumber: a?.orderNumber || `ORD-${String(o._id).slice(-6).toUpperCase()}`,
       orderStatus: a?.orderStatus || (o.orderStatus === 'placed' ? 'confirmed' : o.orderStatus),
       paymentStatus: a?.paymentStatus || o.paymentStatus,
