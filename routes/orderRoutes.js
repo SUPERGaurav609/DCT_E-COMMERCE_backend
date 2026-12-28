@@ -7,6 +7,7 @@ const {
   razorpayCallback,
   getMyOrders,
   getMyOrderById,
+  getMyOrderInvoice,
   cancelMyOrder,
   getAllOrdersAdmin,
   updateOrderStatusAdmin,
@@ -33,6 +34,7 @@ router.post('/buy-now', protectUser, buyOrder);
 router.post('/verify-payment', protectUser, verifyRazorpayPayment);
 router.post('/payment-failed', protectUser, markPaymentFailed);
 router.get('/my-orders', protectUser, getMyOrders);
+router.get('/:id/invoice', protectUser, getMyOrderInvoice);
 router.get('/:id', protectUser, getMyOrderById);
 router.patch('/:id/cancel', protectUser, cancelMyOrder);
 router.put('/:id/cancel', protectUser, cancelMyOrder);

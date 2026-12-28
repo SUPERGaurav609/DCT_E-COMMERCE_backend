@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const OrvexaOrder = require('../src/models/OrvexaOrder');
 const OrvexaPayment = require('../src/models/OrvexaPayment');
+const OrvexaBusinessSettings = require('../src/models/OrvexaBusinessSettings');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const OrvexaProduct = require('../src/models/OrvexaProduct');
@@ -1040,6 +1041,101 @@ const razorpayCallback = asyncHandler(async (req, res) => {
 </html>`);
 });
 
+/**
+ * GET /api/orders/:id/invoice
+ * Renders a premium printable/downloadable ORVEXA Tax Invoice HTML page.
+ */
+const getMyOrderInvoice = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).send('Invalid order ID');
+  }
+  const [order, adminOrder, business] = await Promise.all([
+    Order.findOne({ _id: req.params.id, user: req.user._id }).populate('user', 'name email mobile').lean(),
+    OrvexaOrder.findById(req.params.id).lean(),
+    OrvexaBusinessSettings.findOne({}).lean(),
+  ]);
+  if (!order) return res.status(404).send('Order not found');
+
+  const orderNo = adminOrder?.orderNumber || `ORD-${String(order._id).slice(-6).toUpperCase()}`;
+  const invNo = `INV-${orderNo}`;
+  const addr = order.shippingAddress || {};
+  const items = order.items || [];
+  const rowsHtml = items
+    .map(
+      (it, i) => `<tr>
+        <td style="padding:10px 8px;border-bottom:1px solid #EFECE3;">${i + 1}. ${it.name}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #EFECE3;text-align:center;">${it.quantity}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #EFECE3;text-align:right;">&#8377;${it.unitPrice ?? it.price ?? 0}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #EFECE3;text-align:right;font-weight:700;">&#8377;${it.itemTotal ?? 0}</td>
+      </tr>`
+    )
+    .join('');
+
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';"
+  );
+  return res.send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${invNo} - ORVEXA Invoice</title>
+  <style>
+    @media print { .no-print { display: none !important; } body { background: #fff !important; } }
+  </style>
+</head>
+<body style="margin:0;padding:16px;font-family:sans-serif;background:#FAF6F2;color:#141210;">
+  <div style="max-width:680px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #E5DFCE;">
+    <div style="background:#0E0C0A;color:#fff;padding:20px 24px;display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-size:22px;font-weight:800;letter-spacing:1px;color:#F3CF7A;">${business?.businessName || 'ORVEXA'}</div>
+        <div style="font-size:12px;color:#CFC9C0;margin-top:4px;">${business?.email || 'support@orvexa.com'} ${business?.gstNumber ? '• GSTIN: ' + business.gstNumber : ''}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:11px;letter-spacing:1.2px;color:#F3CF7A;font-weight:700;">TAX INVOICE</div>
+        <div style="font-size:16px;font-weight:800;margin-top:2px;">#${invNo}</div>
+      </div>
+    </div>
+    <div style="padding:20px 24px;">
+      <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px;font-size:13px;">
+        <div>
+          <div style="font-size:11px;color:#6B6456;font-weight:700;text-transform:uppercase;">Billed & Shipped To</div>
+          <div style="font-weight:700;margin-top:4px;">${addr.fullName || order.user?.name || 'Customer'}</div>
+          <div style="color:#5A5550;">${[addr.addressLine1, addr.addressLine2, addr.city, addr.state].filter(Boolean).join(', ')} ${addr.pincode ? '- ' + addr.pincode : ''}</div>
+          <div style="color:#5A5550;">Phone: ${addr.mobile || order.user?.mobile || ''}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:11px;color:#6B6456;font-weight:700;text-transform:uppercase;">Order Info</div>
+          <div style="margin-top:4px;">Order: <strong>#${orderNo}</strong></div>
+          <div>Date: ${new Date(order.createdAt).toLocaleDateString('en-IN')}</div>
+          <div>Payment: <strong style="text-transform:uppercase;">${order.paymentMethod} (${adminOrder?.paymentStatus || order.paymentStatus})</strong></div>
+        </div>
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:#FAF8F3;color:#6B6456;text-transform:uppercase;font-size:11px;">
+            <th style="padding:10px 8px;text-align:left;">Item</th>
+            <th style="padding:10px 8px;text-align:center;">Qty</th>
+            <th style="padding:10px 8px;text-align:right;">Price</th>
+            <th style="padding:10px 8px;text-align:right;">Total</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid #E5DFCE;font-size:13px;">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Subtotal</span><span>&#8377;${order.subtotal || order.totalAmount}</span></div>
+        ${(order.totalDiscount || 0) > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#15803D;"><span>Discount</span><span>-&#8377;${order.totalDiscount}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-top:8px;"><span>Grand Total</span><span>&#8377;${order.totalAmount}</span></div>
+      </div>
+      <div class="no-print" style="margin-top:20px;text-align:center;">
+        <button onclick="window.print()" style="background:#9A5B13;color:#fff;border:none;padding:12px 24px;border-radius:999px;font-size:14px;font-weight:700;cursor:pointer;">Save / Print PDF Invoice</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`);
+});
+
 module.exports = {
   buyOrder,
   verifyRazorpayPayment,
@@ -1048,6 +1144,7 @@ module.exports = {
   razorpayCallback,
   getMyOrders,
   getMyOrderById,
+  getMyOrderInvoice,
   cancelMyOrder,
   getAllOrdersAdmin,
   updateOrderStatusAdmin,
