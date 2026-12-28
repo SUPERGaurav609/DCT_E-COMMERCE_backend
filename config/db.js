@@ -10,7 +10,8 @@ async function connectDB() {
   try {
     mongoose.set('bufferCommands', false);
     const conn = await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 15000,
+      family: 4,
     });
     console.log(`MongoDB connected: ${conn.connection.host}`);
     return true;
