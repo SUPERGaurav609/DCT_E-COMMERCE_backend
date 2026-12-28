@@ -706,11 +706,30 @@ const markPaymentFailed = asyncHandler(async (req, res) => {
  * Lists all orders placed by the authenticated user.
  */
 const getMyOrders = asyncHandler(async (req, res) => {
-  const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
+  const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 }).lean();
+  const ids = orders.map((o) => o._id);
+  const adminOrders = ids.length
+    ? await OrvexaOrder.find({ _id: { $in: ids } })
+        .select('orderNumber orderStatus paymentStatus timeline')
+        .lean()
+    : [];
+  const adminMap = new Map(adminOrders.map((a) => [String(a._id), a]));
+
+  const merged = orders.map((o) => {
+    const a = adminMap.get(String(o._id));
+    return {
+      ...o,
+      orderNumber: a?.orderNumber || `ORD-${String(o._id).slice(-6).toUpperCase()}`,
+      orderStatus: a?.orderStatus || (o.orderStatus === 'placed' ? 'confirmed' : o.orderStatus),
+      paymentStatus: a?.paymentStatus || o.paymentStatus,
+      timeline: a?.timeline || [],
+    };
+  });
+
   return res.json({
     status: 'ok',
-    count: orders.length,
-    orders,
+    count: merged.length,
+    orders: merged,
   });
 });
 
@@ -723,14 +742,27 @@ const getMyOrderById = asyncHandler(async (req, res) => {
     return res.status(400).json({ status: 'error', message: 'Invalid order ID' });
   }
 
-  const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
+  const [order, adminOrder] = await Promise.all([
+    Order.findOne({ _id: req.params.id, user: req.user._id }).lean(),
+    OrvexaOrder.findById(req.params.id)
+      .select('orderNumber orderStatus paymentStatus timeline')
+      .lean(),
+  ]);
   if (!order) {
     return res.status(404).json({ status: 'error', message: 'Order not found' });
   }
 
   return res.json({
     status: 'ok',
-    order,
+    order: {
+      ...order,
+      orderNumber: adminOrder?.orderNumber || `ORD-${String(order._id).slice(-6).toUpperCase()}`,
+      orderStatus:
+        adminOrder?.orderStatus ||
+        (order.orderStatus === 'placed' ? 'confirmed' : order.orderStatus),
+      paymentStatus: adminOrder?.paymentStatus || order.paymentStatus,
+      timeline: adminOrder?.timeline || [],
+    },
   });
 });
 

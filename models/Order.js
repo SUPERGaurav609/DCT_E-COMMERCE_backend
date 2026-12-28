@@ -118,12 +118,12 @@ const orderSchema = new mongoose.Schema(
     },
     paymentStatus: {
       type: String,
-      enum: ['pending', 'paid', 'failed'],
+      enum: ['pending', 'paid', 'failed', 'refunded'],
       default: 'pending',
     },
     orderStatus: {
       type: String,
-      enum: ['pending', 'placed', 'confirmed', 'shipped', 'delivered', 'cancelled'],
+      enum: ['pending', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned', 'refunded'],
       default: 'placed',
     },
     boughtFrom: {

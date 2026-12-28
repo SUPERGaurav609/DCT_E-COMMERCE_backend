@@ -2,6 +2,7 @@ const express = require('express');
 const Joi = require('joi');
 const OrvexaOrder = require('../../models/OrvexaOrder');
 const Order = require('../../../models/Order');
+const { notifyUser } = require('../../../services/notificationService');
 // Ensure OrvexaCustomer schema is registered for .populate('customer')
 require('../../models/OrvexaCustomer');
 const OrvexaProduct = require('../../models/OrvexaProduct');
@@ -167,10 +168,29 @@ router.patch(
     });
     await order.save();
 
-    await Order.findByIdAndUpdate(order._id, {
-      orderStatus: req.body.orderStatus === 'confirmed' ? 'placed' : req.body.orderStatus,
-      ...(req.body.paymentStatus ? { paymentStatus: req.body.paymentStatus } : {}),
-    }).catch(() => {});
+    const updatedAppOrder = await Order.findByIdAndUpdate(
+      order._id,
+      {
+        orderStatus: req.body.orderStatus,
+        ...(req.body.paymentStatus ? { paymentStatus: req.body.paymentStatus } : {}),
+      },
+      { new: true }
+    ).catch(() => null);
+
+    if (updatedAppOrder?.user) {
+      notifyUser({
+        userId: updatedAppOrder.user,
+        title: `Order #${order.orderNumber} ${req.body.orderStatus.toUpperCase()}`,
+        body: `Your order #${order.orderNumber} is now ${req.body.orderStatus}.`,
+        type: 'order_status',
+        data: {
+          orderId: String(order._id),
+          orderNumber: order.orderNumber,
+          orderStatus: req.body.orderStatus,
+        },
+        sentBy: req.admin._id,
+      }).catch(() => {});
+    }
 
     return sendSuccess(res, { message: 'Order status updated', data: { order } });
   })
@@ -200,6 +220,27 @@ router.post(
       { order: order._id },
       { $set: { status: 'refunded', refundedAmount: order.refundAmount, refundReason: req.body.reason } }
     );
+
+    const refundedAppOrder = await Order.findByIdAndUpdate(
+      order._id,
+      { orderStatus: 'refunded', paymentStatus: 'refunded' },
+      { new: true }
+    ).catch(() => null);
+
+    if (refundedAppOrder?.user) {
+      notifyUser({
+        userId: refundedAppOrder.user,
+        title: `Order #${order.orderNumber} Refunded`,
+        body: `Refund of ₹${order.refundAmount} initiated for order #${order.orderNumber}.`,
+        type: 'order_status',
+        data: {
+          orderId: String(order._id),
+          orderNumber: order.orderNumber,
+          orderStatus: 'refunded',
+        },
+        sentBy: req.admin._id,
+      }).catch(() => {});
+    }
 
     return sendSuccess(res, { message: 'Order refunded', data: { order } });
   })
