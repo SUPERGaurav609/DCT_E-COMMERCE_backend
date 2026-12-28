@@ -106,13 +106,8 @@ async function resolveShippingAddress(user, body) {
 }
 
 /**
- * Atomically decrements stock for all items, rolling back prior decrements if any item fails.
+ * Finds an active product in either legacy Product or OrvexaProduct.
  */
-async function reserveStock(orderLines) {
-  const reserved = [];
-
-  try {
-    for (const line of orderLines) {
 async function findAnyActiveProduct(productId) {
   const legacy = await Product.findById(productId);
   if (legacy && legacy.isActive) return legacy;
