@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
+const OrvexaProduct = require('../src/models/OrvexaProduct');
 const Address = require('../models/Address');
 const Coupon = require('../models/Coupon');
 const getRazorpayClient = require('../config/razorpay');
@@ -112,7 +113,31 @@ async function reserveStock(orderLines) {
 
   try {
     for (const line of orderLines) {
-      const updated = await Product.findOneAndUpdate(
+async function findAnyActiveProduct(productId) {
+  const legacy = await Product.findById(productId);
+  if (legacy && legacy.isActive) return legacy;
+
+  const orvexa = await OrvexaProduct.findById(productId);
+  if (orvexa && orvexa.status === 'active') {
+    return {
+      _id: orvexa._id,
+      name: orvexa.name,
+      images: orvexa.images || [],
+      price: orvexa.regularPrice,
+      discountPrice: orvexa.sellingPrice,
+      stock: orvexa.stockQuantity,
+      isActive: true,
+      isOrvexa: true,
+    };
+  }
+  return null;
+}
+
+async function reserveStock(orderItems) {
+  const reserved = [];
+  try {
+    for (const line of orderItems) {
+      let updated = await Product.findOneAndUpdate(
         {
           _id: line.product,
           isActive: true,
@@ -121,6 +146,20 @@ async function reserveStock(orderLines) {
         { $inc: { stock: -line.quantity } },
         { new: true }
       );
+      let isOrvexa = false;
+
+      if (!updated) {
+        updated = await OrvexaProduct.findOneAndUpdate(
+          {
+            _id: line.product,
+            status: 'active',
+            stockQuantity: { $gte: line.quantity },
+          },
+          { $inc: { stockQuantity: -line.quantity, soldCount: line.quantity } },
+          { new: true }
+        );
+        isOrvexa = Boolean(updated);
+      }
 
       if (!updated) {
         const err = new Error(`Insufficient stock or unavailable product: ${line.name}`);
@@ -128,11 +167,18 @@ async function reserveStock(orderLines) {
         throw err;
       }
 
-      reserved.push({ product: line.product, quantity: line.quantity });
+      reserved.push({ product: line.product, quantity: line.quantity, isOrvexa });
     }
   } catch (err) {
     for (const item of reserved) {
-      await Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } });
+      if (item.isOrvexa) {
+        await OrvexaProduct.updateOne(
+          { _id: item.product },
+          { $inc: { stockQuantity: item.quantity, soldCount: -item.quantity } }
+        );
+      } else {
+        await Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } });
+      }
     }
     throw err;
   }
@@ -140,7 +186,13 @@ async function reserveStock(orderLines) {
 
 async function restoreStock(orderItems) {
   for (const item of orderItems) {
-    await Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } });
+    const res = await Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } });
+    if (res.matchedCount === 0) {
+      await OrvexaProduct.updateOne(
+        { _id: item.product },
+        { $inc: { stockQuantity: item.quantity, soldCount: -item.quantity } }
+      );
+    }
   }
 }
 
@@ -185,14 +237,34 @@ const buyOrder = asyncHandler(async (req, res) => {
       });
     }
 
-    const product = await Product.findById(directProductId);
-    if (!product || !product.isActive) {
+    const product = await findAnyActiveProduct(directProductId);
+    if (!product) {
       return res.status(404).json({
         status: 'error',
         message: 'Product not found or currently unavailable',
       });
     }
     rawLines = [{ product, quantity }];
+  } else if (Array.isArray(body.items) && body.items.length > 0) {
+    boughtFrom = 'cart';
+    for (const entry of body.items) {
+      const pid = entry?.productId || entry?.product || entry?._id;
+      const qty = Number(entry?.quantity ?? 1);
+      if (!pid || !mongoose.Types.ObjectId.isValid(pid)) {
+        return res.status(400).json({ status: 'error', message: 'Invalid productId in items' });
+      }
+      if (!Number.isInteger(qty) || qty < 1) {
+        return res.status(400).json({ status: 'error', message: 'Invalid quantity in items' });
+      }
+      const product = await findAnyActiveProduct(pid);
+      if (!product) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'One or more products were not found or are unavailable',
+        });
+      }
+      rawLines.push({ product, quantity: qty });
+    }
   } else {
     userCart = await Cart.findOne({ user: user._id }).populate('items.product');
     const validCartItems = (userCart?.items || []).filter((item) => item.product);
