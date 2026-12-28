@@ -102,8 +102,22 @@ router.get(
 router.get(
   '/:id',
   asyncHandler(async (req, res) => {
-    const order = await OrvexaOrder.findById(req.params.id).populate('customer', 'name email phone').lean();
+    const [order, payment] = await Promise.all([
+      OrvexaOrder.findById(req.params.id)
+        .populate('customer', 'name email phone')
+        .populate({
+          path: 'items.product',
+          select: 'name sku images category subcategory',
+          populate: [
+            { path: 'category', select: 'name' },
+            { path: 'subcategory', select: 'name' },
+          ],
+        })
+        .lean(),
+      OrvexaPayment.findOne({ order: req.params.id }).lean(),
+    ]);
     if (!order) throw new AppError('Order not found', 404);
+    if (payment) order.payment = payment;
     return sendSuccess(res, { message: 'Order details fetched', data: { order } });
   })
 );
