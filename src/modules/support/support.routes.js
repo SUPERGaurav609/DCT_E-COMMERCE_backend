@@ -20,13 +20,18 @@ router.get(
     }
     if (req.query.search && String(req.query.search).trim()) {
       const q = new RegExp(String(req.query.search).trim(), 'i');
-      filter.$or = [{ name: q }, { phone: q }, { email: q }, { subject: q }, { message: q }];
+      filter.$or = [{ ticketId: q }, { name: q }, { phone: q }, { email: q }, { subject: q }, { message: q }];
     }
 
-    const [tickets, total] = await Promise.all([
+    const [rawTickets, total] = await Promise.all([
       SupportTicket.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       SupportTicket.countDocuments(filter),
     ]);
+
+    const tickets = rawTickets.map((t) => ({
+      ...t,
+      ticketId: t.ticketId || `TKT-${String(t._id).slice(-6).toUpperCase()}`,
+    }));
 
     return sendSuccess(res, {
       message: 'Support tickets fetched',
@@ -53,14 +58,15 @@ router.patch(
     await ticket.save();
 
     if (ticket.user && (req.body.adminReply || req.body.status === 'resolved')) {
+      const tCode = ticket.ticketId || `TKT-${String(ticket._id).slice(-6).toUpperCase()}`;
       notifyUser({
         userId: ticket.user,
-        title: `Support Update: ${ticket.subject}`,
+        title: `Support Ticket #${tCode}`,
         body: ticket.adminReply
           ? ticket.adminReply
-          : `Your support ticket status is now ${ticket.status}.`,
+          : `Your support ticket #${tCode} status is now ${ticket.status}.`,
         type: 'support_reply',
-        data: { ticketId: String(ticket._id), status: ticket.status },
+        data: { ticketId: String(ticket._id), ticketNumber: tCode, status: ticket.status },
         sentBy: req.admin._id,
       }).catch(() => {});
     }

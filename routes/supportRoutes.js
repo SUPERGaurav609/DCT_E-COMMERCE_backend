@@ -47,15 +47,15 @@ router.post(
     });
 
     notifyAdminPanel({
-      title: `Support Ticket: ${ticket.subject}`,
+      title: `Support Ticket #${ticket.ticketId}`,
       body: `${ticket.name}: ${message.slice(0, 100)}`,
       type: 'support_ticket',
-      data: { ticketId: String(ticket._id) },
+      data: { ticketId: String(ticket._id), ticketNumber: ticket.ticketId },
     }).catch(() => {});
 
     return res.status(201).json({
       status: 'ok',
-      message: 'Support request submitted! Our team will contact you shortly.',
+      message: `Support ticket #${ticket.ticketId} submitted! Our team will contact you shortly.`,
       ticket,
     });
   })
@@ -66,10 +66,14 @@ router.get(
   '/my-tickets',
   protectUser,
   asyncHandler(async (req, res) => {
-    const tickets = await SupportTicket.find({ user: req.user._id })
+    const raw = await SupportTicket.find({ user: req.user._id })
       .sort({ createdAt: -1 })
       .limit(20)
       .lean();
+    const tickets = raw.map((t) => ({
+      ...t,
+      ticketId: t.ticketId || `TKT-${String(t._id).slice(-6).toUpperCase()}`,
+    }));
     return res.json({
       status: 'ok',
       tickets,
