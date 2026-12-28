@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const Admin = require('../models/Admin');
+const OrvexaAdmin = require('../src/models/OrvexaAdmin');
 const Notification = require('../models/Notification');
 const { getMessaging } = require('../config/firebase');
 
@@ -183,12 +184,18 @@ async function notifyUsers({
  */
 async function notifyAdminPanel({ title, body, type = 'new_order_admin', data = {} }) {
   try {
-    const admins = await Admin.find({}).select('_id');
-    if (admins.length === 0) return null;
+    const [legacyAdmins, orvexaAdmins] = await Promise.all([
+      Admin.find({}).select('_id').lean(),
+      OrvexaAdmin.find({}).select('_id').lean(),
+    ]);
+    const adminIds = [
+      ...new Set([...legacyAdmins, ...orvexaAdmins].map((a) => String(a._id))),
+    ];
+    if (adminIds.length === 0) return null;
 
-    const docs = admins.map((a) => ({
+    const docs = adminIds.map((id) => ({
       recipientType: 'admin',
-      admin: a._id,
+      admin: id,
       title,
       body,
       type,
@@ -199,7 +206,7 @@ async function notifyAdminPanel({ title, body, type = 'new_order_admin', data = 
     }));
 
     await Notification.insertMany(docs);
-    return { recipientCount: admins.length };
+    return { recipientCount: adminIds.length };
   } catch (error) {
     console.error(`notifyAdminPanel error (${type}): ${error.message}`);
     return null;

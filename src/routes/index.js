@@ -15,6 +15,7 @@ const paymentRoutes = require('../modules/payments/payment.routes');
 const shippingRoutes = require('../modules/shipping/shipping.routes');
 const reportRoutes = require('../modules/reports/report.routes');
 const settingsRoutes = require('../modules/settings/settings.routes');
+const notificationRoutes = require('../modules/notifications/notification.routes');
 
 const router = express.Router();
 
@@ -34,5 +35,6 @@ router.use('/payments', paymentRoutes);
 router.use('/shipping', shippingRoutes);
 router.use('/reports', reportRoutes);
 router.use('/settings', settingsRoutes);
+router.use('/notifications', notificationRoutes);
 
 module.exports = router;
