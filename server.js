@@ -1,5 +1,6 @@
 const dns = require('dns');
 const path = require('path');
+const zlib = require('zlib');
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
@@ -36,6 +37,26 @@ const PORT = Number(process.env.PORT) || 5000;
 
 app.use(helmet());
 app.use(cors());
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) return next();
+  const originalJson = res.json.bind(res);
+  res.json = (body) => {
+    const jsonStr = JSON.stringify(body);
+    if (jsonStr.length < 1024) {
+      return originalJson(body);
+    }
+    zlib.gzip(Buffer.from(jsonStr, 'utf8'), (err, compressed) => {
+      if (err) return originalJson(body);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      return res.send(compressed);
+    });
+    return res;
+  };
+  return next();
+});
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));

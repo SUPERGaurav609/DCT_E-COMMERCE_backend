@@ -9,9 +9,22 @@ const { sendSuccess, asyncHandler } = require('../../utils/response');
 const router = express.Router();
 router.use(protectAdmin);
 
+// Short-lived in-memory cache so duplicate mounts / rapid range switches return in <5ms
+const dashboardCache = new Map();
+const CACHE_TTL_MS = 15000;
+
 router.get(
   '/',
   asyncHandler(async (req, res) => {
+    const cacheKey = `${req.query.range || '30d'}|${req.query.startDate || ''}|${req.query.endDate || ''}`;
+    const cached = dashboardCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return sendSuccess(res, {
+        message: 'Dashboard analytics fetched',
+        data: cached.data,
+      });
+    }
+
     const window = resolveDateRange({
       range: req.query.range || '30d',
       startDate: req.query.startDate,
@@ -50,12 +63,12 @@ router.get(
         { $sort: { _id: 1 } },
       ]),
       OrvexaOrder.find(orderFilter)
-        .select('orderNumber customerName totalAmount orderStatus paymentStatus createdAt items')
+        .select('orderNumber customerName totalAmount orderStatus paymentStatus createdAt')
         .sort({ createdAt: -1 })
         .limit(6)
         .lean(),
       OrvexaProduct.find({ status: 'active' })
-        .select('name sellingPrice soldCount stockQuantity images')
+        .select({ name: 1, sellingPrice: 1, soldCount: 1, stockQuantity: 1, images: { $slice: 1 } })
         .sort({ soldCount: -1, createdAt: -1 })
         .limit(5)
         .lean(),
@@ -81,29 +94,33 @@ router.get(
       ]),
     ]);
 
+    const payload = {
+      stats: {
+        totalSales: salesAgg[0]?.totalSales || 0,
+        totalOrders,
+        totalCustomers,
+        totalProducts,
+        lowStockCount,
+      },
+      salesOverview: salesSeriesAgg.map((s) => ({
+        date: s._id,
+        sales: s.sales,
+        orders: s.orders,
+      })),
+      recentOrders,
+      topSellingProducts,
+      categoryPerformance: categoryPerfAgg.map((c) => ({
+        name: c._id,
+        products: c.products,
+        sold: c.sold,
+      })),
+    };
+
+    dashboardCache.set(cacheKey, { ts: Date.now(), data: payload });
+
     return sendSuccess(res, {
       message: 'Dashboard analytics fetched',
-      data: {
-        stats: {
-          totalSales: salesAgg[0]?.totalSales || 0,
-          totalOrders,
-          totalCustomers,
-          totalProducts,
-          lowStockCount,
-        },
-        salesOverview: salesSeriesAgg.map((s) => ({
-          date: s._id,
-          sales: s.sales,
-          orders: s.orders,
-        })),
-        recentOrders,
-        topSellingProducts,
-        categoryPerformance: categoryPerfAgg.map((c) => ({
-          name: c._id,
-          products: c.products,
-          sold: c.sold,
-        })),
-      },
+      data: payload,
     });
   })
 );
