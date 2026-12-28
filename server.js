@@ -11,6 +11,7 @@ const { requireDatabase } = require('./middleware/auth');
 const swaggerSpec = require('./src/config/swagger');
 const sanitizeRequest = require('./src/middlewares/sanitize.middleware');
 const orvexaAdminRoutes = require('./src/routes');
+const orvexaStoreRoutes = require('./src/routes/store.routes');
 const { notFoundHandler, errorHandler } = require('./src/middlewares/error.middleware');
 const adminRoutes = require('./routes/adminRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -57,6 +58,7 @@ app.get('/api/health', (req, res) => {
 app.get('/api-docs.json', (req, res) => res.json(swaggerSpec));
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 app.use('/api/v1/admin', requireDatabase, sanitizeRequest, orvexaAdminRoutes);
+app.use('/api/v1/store', requireDatabase, sanitizeRequest, orvexaStoreRoutes);
 
 app.use('/api/admin', adminRoutes);
 app.use('/api/user', userRoutes);
