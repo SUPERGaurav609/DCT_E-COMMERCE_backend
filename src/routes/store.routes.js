@@ -18,9 +18,10 @@ function computeDiscountPercent(p) {
   return 0;
 }
 
-function formatProduct(p) {
+function formatProductSummary(p) {
   return {
     ...p,
+    images: Array.isArray(p.images) && p.images.length > 0 ? [p.images[0]] : [],
     discountPercent: computeDiscountPercent(p),
   };
 }
@@ -28,40 +29,47 @@ function formatProduct(p) {
 /**
  * GET /api/v1/store/home
  * Public mobile/web storefront payload driven by Admin Panel CMS, Categories, Banners & Products.
+ * Returns products once and section ID lists to keep payload fast and lightweight.
  */
 router.get(
   '/home',
   asyncHandler(async (req, res) => {
     const [appSettings, banners, categories, rawProducts] = await Promise.all([
       OrvexaAppSettings.findOne({})
-        .populate('promotionalBanners')
-        .populate('featuredCategories')
-        .populate('featuredProducts')
+        .select('appName appTagline homeWelcomeTitle searchPlaceholder featuredCategories featuredProducts')
         .lean(),
-      OrvexaBanner.find({ status: 'active' }).sort({ sortOrder: 1, createdAt: -1 }).lean(),
-      OrvexaCategory.find({}).sort({ index: 1, createdAt: 1 }).lean(),
+      OrvexaBanner.find({ status: 'active' })
+        .sort({ sortOrder: 1, createdAt: -1 })
+        .limit(5)
+        .lean(),
+      OrvexaCategory.find({})
+        .sort({ index: 1, createdAt: 1 })
+        .lean(),
       OrvexaProduct.find({ status: 'active' })
-        .populate('category', 'name slug image')
-        .populate('subcategory', 'name slug image')
+        .populate('category', 'name slug')
+        .populate('subcategory', 'name slug')
         .sort({ createdAt: -1 })
         .lean(),
     ]);
 
-    const products = rawProducts.map(formatProduct);
+    const products = rawProducts.map(formatProductSummary);
 
     const bestDeals = [...products]
       .sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0))
-      .slice(0, 8);
+      .slice(0, 8)
+      .map((p) => String(p._id));
 
-    const trending = products.filter((p) => p.isFeatured).length > 0
-      ? products.filter((p) => p.isFeatured).slice(0, 8)
-      : products.slice(0, 8);
+    const featured = products.filter((p) => p.isFeatured);
+    const trending = (featured.length > 0 ? featured : products)
+      .slice(0, 8)
+      .map((p) => String(p._id));
 
     const bestSellers = [...products]
       .sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0))
-      .slice(0, 8);
+      .slice(0, 8)
+      .map((p) => String(p._id));
 
-    const newArrivals = [...products].slice(0, 8);
+    const newArrivals = products.slice(0, 8).map((p) => String(p._id));
 
     return sendSuccess(res, {
       message: 'Storefront home data fetched',
@@ -117,14 +125,14 @@ router.get(
     }
 
     const rawProducts = await OrvexaProduct.find(filter)
-      .populate('category', 'name slug image')
-      .populate('subcategory', 'name slug image')
+      .populate('category', 'name slug')
+      .populate('subcategory', 'name slug')
       .sort({ createdAt: -1 })
       .lean();
 
     return sendSuccess(res, {
       message: 'Store products fetched',
-      data: { products: rawProducts.map(formatProduct) },
+      data: { products: rawProducts.map(formatProductSummary) },
     });
   })
 );
@@ -136,14 +144,17 @@ router.get(
   '/products/:id',
   asyncHandler(async (req, res) => {
     const product = await OrvexaProduct.findOne({ _id: req.params.id, status: 'active' })
-      .populate('category', 'name slug image')
-      .populate('subcategory', 'name slug image')
+      .populate('category', 'name slug')
+      .populate('subcategory', 'name slug')
       .lean();
     if (!product) throw new AppError('Product not found', 404);
     const variants = await OrvexaProductVariant.find({ product: product._id }).lean();
     return sendSuccess(res, {
       message: 'Store product details fetched',
-      data: { product: formatProduct(product), variants },
+      data: {
+        product: { ...product, discountPercent: computeDiscountPercent(product) },
+        variants,
+      },
     });
   })
 );
